@@ -1,47 +1,99 @@
 export interface Task {
   id: string;
+  name: string;
   arrivalTime: number;
-  duration: number;
+  duration: number;   // execution time
   cpuRequired: number;
-  ramRequired: number;
+  ramRequired: number;  // in GB
   priority: number;
-  gangId?: string;
-  preferredNodeId?: string;
+  gangId?: string;    // optional; tasks sharing a gangId start together
+  preferredNodeId?: string; // optional, target node for data locality in case of Delay Scheduling
 }
 
+export interface TaskPlacement {
+  task: Task;
+  nodeId: string;
+}
 
 export interface ClusterNode {
   id: string;
-  totalCPU: number;
-  totalRAM: number;
-  availableCPU: number;
-  availableRAM: number;
+  name: string;
+  totalCpu: number;
+  totalRam: number;   // in GB
+  availableCpu: number;
+  availableRam: number;
+}
+
+export type DecisionEventType =
+  | 'ARRIVED'
+  | 'SCHEDULED'
+  | 'DELAYED_LOCALITY'
+  | 'GANG_BLOCKED'
+  | 'COMPLETED';
+
+export interface DecisionLog {
+  tick: number;
+  eventType: DecisionEventType;
+  taskId: string;
+  nodeId?: string;
+  message: string;
 }
 
 // A task-to-node assignment produced by a scheduling strategy.
-// The simulation engine can use startTime and endTime to build the execution timeline and release resources when the task completes
 export interface Allocation {
   taskId: string;
+  taskName: string;
   nodeId: string;
   startTime: number;
   endTime: number;
+  waitTime: number;
+  isLocal: boolean;    // True if nodeId === preferredNodeId (or no preference)
+  gangId?: string;
 }
 
-// Common contract implemented by every scheduling strategy.
+export interface SchedulerOptions {
+  delayThreshold?: number;    // Max ticks to wait for locality in case of delay scheduling;  keep for now, not sure what this means
+  fitHeuristic?: 'first-fit' | 'best-fit' | 'worst-fit';
+}
+
+export interface ScheduleDecision {
+  dispatched: TaskPlacement[];
+  logs: DecisionLog[];
+}
+
+/**
+ * Strategy Interface:
+ * Every scheduling algorithm implements this single contract.
+ * Given the current simulation tick, pending queue, and cluster state, it returns the list of tasks 
+ * to dispatch at this exact tick (plus decision logs).
+ */
 export interface SchedulerStrategy {
   id: string;
   name: string;
-
-  /**
-   * @param tasks Tasks currently eligible to be considered for scheduling.
-   * @param nodes Cluster nodes and their current available capacities.
-   * @param currentTime Current simulation time.
-   * @returns Proposed task-to-node allocations.
-   */
-  
+  description: string;
   schedule(
-    tasks: readonly Task[],
-    nodes: readonly ClusterNode[],
-    currentTime: number
-  ): Allocation[];
+    tick: number,
+    tasks: Task[],
+    nodes: ClusterNode[],
+    options?: SchedulerOptions,
+    state?: Record<string, unknown> // Optional per-strategy state (e.g., delay counters);  keep for now, not sure what this means
+  ): ScheduleDecision;
+}
+
+export interface SimulationMetrics {
+  makespan: number;
+  avgWaitTime: number;
+  avgTurnaroundTime: number;
+  cpuUtilization: number;   // Percentage (0-100)
+  ramUtilization: number;   // Percentage (0-100)
+  localityHitRate: number;  // Percentage (0-100)
+  efficiencyScore: number;  // Theoretical lower-bound ratio (0-100)
+}
+
+export interface SimulationResult {
+  strategyId: string;
+  strategyName: string;
+  allocations: Allocation[];
+  logs: DecisionLog[];
+  metrics: SimulationMetrics;
 }
