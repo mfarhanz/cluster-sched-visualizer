@@ -3,6 +3,7 @@ import { runSimulation } from './engine/simulator';
 import { independentSchedulers } from './engine/strategies/independent';
 import { greedySchedulers } from './engine/strategies/greedy';
 import { gangSchedulers } from './engine/strategies/gang';
+import { delaySchedulers } from './engine/strategies/delay';
 import type { ClusterNode, SchedulerStrategy, Task } from './types/scheduler';
 
 /**
@@ -11,27 +12,36 @@ import type { ClusterNode, SchedulerStrategy, Task } from './types/scheduler';
  */
 
 const SAMPLE_NODES: ClusterNode[] = [
-  // Ordered Large -> Small so First-Fit and Best-Fit make opposite choices (just for demo purpose for now)
   { id: 'node-1', name: 'Large-Node (16C)', totalCpu: 16, totalRam: 32, availableCpu: 16, availableRam: 32 },
-  { id: 'node-2', name: 'Small-Node (8C)', totalCpu: 8, totalRam: 16, availableCpu: 8, availableRam: 16 },
+  { id: 'node-2', name: 'Medium-Node (12C)', totalCpu: 12, totalRam: 24, availableCpu: 12, availableRam: 24 },
+  { id: 'node-3', name: 'Small-Node (8C)', totalCpu: 8, totalRam: 16, availableCpu: 8, availableRam: 16 },
 ];
 
 const SAMPLE_TASKS: Task[] = [
-  // Tick 0: Two 4-CPU tasks arrive
-  { id: 'T1', name: 'Setup-A', arrivalTime: 0, duration: 3, cpuRequired: 6, ramRequired: 12, priority: 2 },
-  { id: 'T2', name: 'Setup-B', arrivalTime: 0, duration: 3, cpuRequired: 6, ramRequired: 12, priority: 2 },
+  // Tick 0:
+  { id: 'T1', name: 'Setup-A', arrivalTime: 0, duration: 4, cpuRequired: 2, ramRequired: 4, priority: 2 },
+  { id: 'T2', name: 'Setup-B', arrivalTime: 0, duration: 4, cpuRequired: 4, ramRequired: 8, priority: 2 },
+  { id: 'T3', name: 'Setup-C', arrivalTime: 0, duration: 4, cpuRequired: 10, ramRequired: 20, priority: 2 },
+  { id: 'T4', name: 'Setup-D', arrivalTime: 0, duration: 4, cpuRequired: 8, ramRequired: 16, priority: 2 },
 
-  // Tick 1: Large 12-CPU job + 2-worker Gang + tiny high-priority task
-  { id: 'T3', name: 'Big-ML-Train', arrivalTime: 1, duration: 5, cpuRequired: 12, ramRequired: 24, priority: 1 },
-  { id: 'T4', name: 'MPI-Worker-1', arrivalTime: 1, duration: 4, cpuRequired: 6, ramRequired: 12, priority: 4, gangId: 'MPI-Gang' },
-  { id: 'T5', name: 'MPI-Worker-2', arrivalTime: 1, duration: 4, cpuRequired: 6, ramRequired: 12, priority: 4, gangId: 'MPI-Gang' },
-  { id: 'T6', name: 'Urgent-Ping', arrivalTime: 1, duration: 1, cpuRequired: 2, ramRequired: 4, priority: 10 },
+  // Tick 1:
+  // - Big-ML-Train: Long & High Priority -> Priority runs it before Gang; SJF runs it last
+  { id: 'T5', name: 'Big-ML-Train', arrivalTime: 1, duration: 5, cpuRequired: 12, ramRequired: 24, priority: 9 },
+
+  // - 2-worker Gang (8C each): only 1/2 fits at Ticks 1, 2, 3 -> emits 3 GANG_BLOCKED logs
+  { id: 'T6', name: 'MPI-Worker-1', arrivalTime: 1, duration: 4, cpuRequired: 8, ramRequired: 16, priority: 4, gangId: 'MPI-Gang' },
+  { id: 'T7', name: 'MPI-Worker-2', arrivalTime: 1, duration: 4, cpuRequired: 8, ramRequired: 16, priority: 4, gangId: 'MPI-Gang' },
+
+  // - Urgent-Ping (2C): Prefers Small-Node (node-3), which is 100% full until Tick 4 
+  //   thereby triggering DELAYED_LOCALITY at Tick 1 & Tick 2 in Delay Scheduling
+  { id: 'T8', name: 'Urgent-Ping', arrivalTime: 1, duration: 1, cpuRequired: 2, ramRequired: 4, priority: 10, preferredNodeId: 'node-3' },
 ];
 
 const STRATEGIES: SchedulerStrategy[] = [
   ...independentSchedulers,
   ...greedySchedulers,
   ...gangSchedulers,
+  ...delaySchedulers,
 ];
 
 export function App() {
