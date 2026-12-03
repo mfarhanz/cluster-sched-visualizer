@@ -24,6 +24,8 @@ export interface ClusterNode {
   availableRam: number;
 }
 
+export type FitHeuristic = 'first-fit' | 'best-fit' | 'worst-fit';
+
 export type DecisionEventType =
   | 'ARRIVED'
   | 'SCHEDULED'
@@ -53,7 +55,7 @@ export interface Allocation {
 
 export interface SchedulerOptions {
   delayThreshold?: number;    // Max ticks to wait for locality in case of delay scheduling;  keep for now, not sure what this means
-  fitHeuristic?: 'first-fit' | 'best-fit' | 'worst-fit';
+  fitHeuristic?: FitHeuristic;
 }
 
 export interface ScheduleDecision {
