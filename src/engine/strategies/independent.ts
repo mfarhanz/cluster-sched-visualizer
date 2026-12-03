@@ -7,7 +7,7 @@ import type {
   Task,
   TaskPlacement,
 } from '../../types/scheduler';
-
+import { selectNodeForTask } from '../heuristics';
 
 type TaskOrdering = (a: Task, b: Task) => number;
 
@@ -17,48 +17,44 @@ abstract class IndependentScheduler implements SchedulerStrategy {
   abstract description: string;
 
   protected abstract compareTasks: TaskOrdering;
+  protected strictHeadOfLine = false;
 
   schedule(
-    tick: number,
+    _tick: number,
     tasks: Task[],
     nodes: ClusterNode[],
-    _options?: SchedulerOptions,
+    options?: SchedulerOptions,
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
     _state?: Record<string, unknown>
   ): ScheduleDecision {
-    // Copy of the existing capacity to ensure no modifications are made on the actual capacity
-    const remainingCapacity = nodes.map((node) => ({
-      nodeId: node.id,
-      availableCpu: node.availableCpu,
-      availableRam: node.availableRam,
-    }));
+    // making a copy just for visual simulation to ensure no modifications are made on the actual nodes
+    const workingNodes: ClusterNode[] = nodes.map((node) => ({ ...node }));
 
     // Sorting based on whatever policy is followed
-    // if the policy determines two tasks to be same, then their corresponding order within the tasklist acts as the tiebreaker 
+    // if the policy determines two tasks to be same, then their corresponding order in the tasklist acts as the tiebreaker 
     const orderedTasks = tasks
       .map((task, index) => ({ task, index }))
       .sort(
-        (a, b) =>
-          this.compareTasks(a.task, b.task) || a.index - b.index
+        (a, b) => this.compareTasks(a.task, b.task) || a.index - b.index
       );
 
     const dispatched: TaskPlacement[] = [];
     const logs: DecisionLog[] = [];
+    const heuristic = options?.fitHeuristic ?? 'first-fit';
 
     for (const { task } of orderedTasks) {
-      const selectedNode = remainingCapacity.find(
-        (node) =>
-          node.availableCpu >= task.cpuRequired &&
-          node.availableRam >= task.ramRequired
-      );
+      const selectedNode = selectNodeForTask(task, workingNodes, heuristic);
 
       // If no suitable node is found, skip for now
       if (!selectedNode) {
+        // In case of strict FCFS without backfilling, Head-of-Line blocks subsequent tasks
+        if (this.strictHeadOfLine) break;
         continue;
       }
 
       dispatched.push({
         task,
-        nodeId: selectedNode.nodeId,
+        nodeId: selectedNode.id,
       });
 
       // Reserve resources in the local copy so another task dispatched at
@@ -66,14 +62,7 @@ abstract class IndependentScheduler implements SchedulerStrategy {
       selectedNode.availableCpu -= task.cpuRequired;
       selectedNode.availableRam -= task.ramRequired;
 
-      // for logging purpose
-      logs.push({
-        tick,
-        eventType: 'SCHEDULED',
-        taskId: task.id,
-        nodeId: selectedNode.nodeId,
-        message: `${this.name} selected ${task.name} and assigned it to ${selectedNode.nodeId}.`,
-      });
+      // Note: simulator.ts logs the authoritative 'SCHEDULED' event upon dispatch, so logging not needed here
     }
 
     return { dispatched, logs };
@@ -85,7 +74,9 @@ export class FCFSScheduler extends IndependentScheduler {
   readonly id = 'fcfs';
   readonly name = 'First-Come, First-Served';
   readonly description =
-    'Schedules eligible tasks in ascending order of arrival time.';
+    'Schedules eligible tasks in ascending order of arrival time (with Head-of-Line blocking).';
+  
+  protected override strictHeadOfLine = true;
 
   protected compareTasks: TaskOrdering = (a, b) =>
     a.arrivalTime - b.arrivalTime;
