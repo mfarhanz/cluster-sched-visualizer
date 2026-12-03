@@ -11,6 +11,7 @@ import { selectNodeForTask } from '../heuristics';
 
 interface GangGroup {
   gangId: string;
+  isGang: boolean;
   tasks: Task[];
   arrivalTime: number;
 }
@@ -22,39 +23,39 @@ export class GangScheduler implements SchedulerStrategy {
     'Schedules all tasks belonging to a gang at the same simulation tick. A gang is dispatched only when every member can be placed.';
 
   schedule(
-    _tick: number,
+    tick: number,
     tasks: Task[],
     nodes: ClusterNode[],
     options?: SchedulerOptions,
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
     _state?: Record<string, unknown>
   ): ScheduleDecision {
     const heuristic = options?.fitHeuristic ?? 'first-fit';
+    const workingNodes: ClusterNode[] = nodes.map((node) => ({ ...node }));
 
-    // making a copy just for visual simulation to ensure no modifications are made on the actual nodes
-    const workingNodes: ClusterNode[] = nodes.map((node) => ({
-      ...node,
-    }));
-
-    // Group tasks by gangId. Tasks without gangId are treated as independent single-task gangs.
-    const groupedTasks = new Map<string, Task[]>();
+    // Group tasks by gangId; Tasks without gangId are treated as independent single-task groups
+    const groupedTasks = new Map<string, { isGang: boolean; tasks: Task[] }>();
 
     for (const task of tasks) {
       const groupId = task.gangId ?? `single-${task.id}`;
+      const existing = groupedTasks.get(groupId);
 
-      if (!groupedTasks.has(groupId)) {
-        groupedTasks.set(groupId, []);
+      if (existing) {
+        existing.tasks.push(task);
+      } else {
+        groupedTasks.set(groupId, {
+          isGang: Boolean(task.gangId),
+          tasks: [task],
+        });
       }
-
-      groupedTasks.get(groupId)!.push(task);
     }
 
     const gangs: GangGroup[] = Array.from(groupedTasks.entries())
-      .map(([gangId, gangTasks]) => ({
+      .map(([gangId, group]) => ({
         gangId,
-        tasks: gangTasks,
-        arrivalTime: Math.min(
-          ...gangTasks.map((task) => task.arrivalTime)
-        ),
+        isGang: group.isGang,
+        tasks: group.tasks,
+        arrivalTime: Math.min(...group.tasks.map((t) => t.arrivalTime)),
       }))
       .sort((a, b) => a.arrivalTime - b.arrivalTime);
 
@@ -63,12 +64,8 @@ export class GangScheduler implements SchedulerStrategy {
 
     for (const gang of gangs) {
       // placing the tasks in the temporary copy of the resources to ensure that the gang is either fully dispatched or not dispatched
-      const tentativeNodes = workingNodes.map((node) => ({
-        ...node,
-      }));
-
+      const tentativeNodes = workingNodes.map((node) => ({ ...node }));
       const tentativePlacements: TaskPlacement[] = [];
-      let gangFits = true;
 
       // Place larger resource-demand tasks first within the gang.
       // This reduces the chance of a small task consuming capacity needed by a larger gang member.
@@ -78,29 +75,35 @@ export class GangScheduler implements SchedulerStrategy {
           b.ramRequired - a.ramRequired
       );
 
+      let gangFits = true;
+
       for (const task of orderedGangTasks) {
-        const selectedNode = selectNodeForTask(
-          task,
-          tentativeNodes,
-          heuristic
-        );
+        const selectedNode = selectNodeForTask(task, tentativeNodes, heuristic);
 
         if (!selectedNode) {
           gangFits = false;
           break;
         }
 
+        // Reserve resources only in the temporary snapshot.
+        selectedNode.availableCpu -= task.cpuRequired;
+        selectedNode.availableRam -= task.ramRequired;
         tentativePlacements.push({
           task,
           nodeId: selectedNode.id,
         });
-
-        // Reserve resources only in the temporary snapshot.
-        selectedNode.availableCpu -= task.cpuRequired;
-        selectedNode.availableRam -= task.ramRequired;
       }
 
       if (!gangFits) {
+        if (gang.isGang) {
+          logs.push({
+            tick,
+            eventType: 'GANG_BLOCKED',
+            taskId: gang.tasks[0].id,
+            message: `Gang '${gang.gangId}' blocked (${tentativePlacements.length}/${gang.tasks.length} tasks fit; waiting for full co-scheduling capacity).`,
+          });
+        }
+
         // Nothing from this gang is committed.
         continue;
       }
@@ -110,11 +113,8 @@ export class GangScheduler implements SchedulerStrategy {
 
       // Copy the temporary resource state back into the working nodes.
       for (let i = 0; i < workingNodes.length; i++) {
-        workingNodes[i].availableCpu =
-          tentativeNodes[i].availableCpu;
-
-        workingNodes[i].availableRam =
-          tentativeNodes[i].availableRam;
+        workingNodes[i].availableCpu = tentativeNodes[i].availableCpu;
+        workingNodes[i].availableRam = tentativeNodes[i].availableRam;
       }
     }
 
@@ -122,4 +122,4 @@ export class GangScheduler implements SchedulerStrategy {
   }
 }
 
-export const gangScheduler: SchedulerStrategy = new GangScheduler();
+export const gangSchedulers: SchedulerStrategy[] = [new GangScheduler()];

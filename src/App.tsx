@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { runSimulation } from './engine/simulator';
 import { independentSchedulers } from './engine/strategies/independent';
 import { greedySchedulers } from './engine/strategies/greedy';
+import { gangSchedulers } from './engine/strategies/gang';
 import type { ClusterNode, SchedulerStrategy, Task } from './types/scheduler';
 
 /**
@@ -17,19 +18,20 @@ const SAMPLE_NODES: ClusterNode[] = [
 
 const SAMPLE_TASKS: Task[] = [
   // Tick 0: Two 4-CPU tasks arrive
-  { id: 'T1', name: 'Setup-A', arrivalTime: 0, duration: 3, cpuRequired: 4, ramRequired: 8, priority: 2 },
-  { id: 'T2', name: 'Setup-B', arrivalTime: 0, duration: 3, cpuRequired: 4, ramRequired: 8, priority: 2 },
+  { id: 'T1', name: 'Setup-A', arrivalTime: 0, duration: 3, cpuRequired: 6, ramRequired: 12, priority: 2 },
+  { id: 'T2', name: 'Setup-B', arrivalTime: 0, duration: 3, cpuRequired: 6, ramRequired: 12, priority: 2 },
 
-  // Tick 1: Large 12-CPU job + competing tasks with varied durations & priorities
+  // Tick 1: Large 12-CPU job + 2-worker Gang + tiny high-priority task
   { id: 'T3', name: 'Big-ML-Train', arrivalTime: 1, duration: 5, cpuRequired: 12, ramRequired: 24, priority: 1 },
-  { id: 'T4', name: 'Worker-1', arrivalTime: 1, duration: 4, cpuRequired: 6, ramRequired: 12, priority: 4 },
-  { id: 'T5', name: 'Worker-2', arrivalTime: 1, duration: 4, cpuRequired: 6, ramRequired: 12, priority: 4 },
+  { id: 'T4', name: 'MPI-Worker-1', arrivalTime: 1, duration: 4, cpuRequired: 6, ramRequired: 12, priority: 4, gangId: 'MPI-Gang' },
+  { id: 'T5', name: 'MPI-Worker-2', arrivalTime: 1, duration: 4, cpuRequired: 6, ramRequired: 12, priority: 4, gangId: 'MPI-Gang' },
   { id: 'T6', name: 'Urgent-Ping', arrivalTime: 1, duration: 1, cpuRequired: 2, ramRequired: 4, priority: 10 },
 ];
 
 const STRATEGIES: SchedulerStrategy[] = [
   ...independentSchedulers,
   ...greedySchedulers,
+  ...gangSchedulers,
 ];
 
 export function App() {
