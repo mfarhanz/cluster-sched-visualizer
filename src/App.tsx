@@ -2,6 +2,8 @@ import { useState } from 'react';
 import { runSimulation } from './engine/simulator';
 import { independentSchedulers } from './engine/strategies/independent';
 import { greedySchedulers } from './engine/strategies/greedy';
+import { gangScheduler } from './engine/strategies/gang';
+import { delayScheduler } from './engine/strategies/delay';
 import type { ClusterNode, SchedulerStrategy, Task } from './types/scheduler';
 
 /**
@@ -25,11 +27,19 @@ const SAMPLE_TASKS: Task[] = [
   { id: 'T4', name: 'Worker-1', arrivalTime: 1, duration: 4, cpuRequired: 6, ramRequired: 12, priority: 4 },
   { id: 'T5', name: 'Worker-2', arrivalTime: 1, duration: 4, cpuRequired: 6, ramRequired: 12, priority: 4 },
   { id: 'T6', name: 'Urgent-Ping', arrivalTime: 1, duration: 1, cpuRequired: 2, ramRequired: 4, priority: 10 },
+  { id: 'T7', name: 'MPI-Worker-1', arrivalTime: 1, duration: 4, cpuRequired: 6, ramRequired: 12, priority: 4, gangId: 'MPI-Gang', preferredNodeId: 'node-1' },
+  { id: 'T8', name: 'MPI-Worker-2', arrivalTime: 1, duration: 4, cpuRequired: 6, ramRequired: 12, priority: 4, gangId: 'MPI-Gang', preferredNodeId: 'node-2' },
+
+  // Tick 2
+    { id: 'T9', name: 'Image-Processing', arrivalTime: 2, duration: 5, cpuRequired: 6, ramRequired: 12, priority: 3, preferredNodeId: 'node-1' },
+    { id: 'T10', name: 'ML-Stuff', arrivalTime: 2, duration: 10, cpuRequired: 10, ramRequired: 20, priority: 10, preferredNodeId: 'node-1' },
 ];
 
 const STRATEGIES: SchedulerStrategy[] = [
   ...independentSchedulers,
   ...greedySchedulers,
+  gangScheduler,
+  delayScheduler
 ];
 
 export function App() {
