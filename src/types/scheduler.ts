@@ -99,3 +99,20 @@ export interface SimulationResult {
   logs: DecisionLog[];
   metrics: SimulationMetrics;
 }
+
+export interface PresetScenario {
+  id: string;
+  name: string;
+  category: 'educational' | 'golden-benchmark';
+  description: string;
+  recommendedStrategyId?: string;
+  nodes: ClusterNode[];
+  tasks: Task[];
+  /** for verifying simulation accuracy against ground truth */
+  expectedBenchmark?: {
+    strategyId: string;
+    expectedMakespan: number;
+    expectedAvgWaitTime: number;
+    expectedLocalityHitRate?: number;
+  };
+}
