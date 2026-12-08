@@ -31,7 +31,8 @@ export type DecisionEventType =
   | 'SCHEDULED'
   | 'DELAYED_LOCALITY'
   | 'GANG_BLOCKED'
-  | 'COMPLETED';
+  | 'COMPLETED'
+  | 'SPARROW_PROBE';
 
 export interface DecisionLog {
   tick: number;

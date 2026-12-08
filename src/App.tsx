@@ -15,6 +15,7 @@ import { delaySchedulers } from './engine/strategies/delay';
 import { gangSchedulers } from './engine/strategies/gang';
 import { greedySchedulers } from './engine/strategies/greedy';
 import { independentSchedulers } from './engine/strategies/independent';
+import { sparrowSchedulers } from './engine/strategies/sparrow';
 import type {
   ClusterNode,
   SchedulerOptions,
@@ -28,6 +29,7 @@ const ALL_STRATEGIES: SchedulerStrategy[] = [
   ...greedySchedulers,
   ...gangSchedulers,
   ...delaySchedulers,
+  ...sparrowSchedulers
 ];
 
 

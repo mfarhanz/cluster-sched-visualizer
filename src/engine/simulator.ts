@@ -96,6 +96,15 @@ export function runSimulation(
       const nodeSnapshots = nodes.map((n) => ({ ...n }));
       const pendingSnapshot = [...pendingTasks];
 
+      // Provide runtime information to stateful schedulers such as Sparrow.
+      // This allows them to estimate worker load and implement late binding.
+      strategyState['simulationTick'] = tick;
+
+      strategyState['runningAllocations'] = runningAllocations.map((allocation) => ({
+        nodeId: allocation.nodeId,
+        endTime: allocation.endTime,
+      }));
+
       const decision = strategy.schedule(
         tick,
         pendingSnapshot,
