@@ -1,10 +1,23 @@
+
 import type {
   ClusterNode,
   DecisionLog,
+  SchedulerOptions,
   SchedulerStrategy,
   ScheduleDecision,
   Task,
 } from '../../types/scheduler';
+
+type QueueEntry =
+  | {
+      kind: 'task';
+      taskId: string;
+      endTime: number;
+    }
+  | {
+      kind: 'probe';
+      taskId: string;
+    };
 
 interface SparrowProbe {
   taskId: string;
@@ -14,12 +27,8 @@ interface SparrowProbe {
 
 interface SparrowState {
   probes?: Record<string, SparrowProbe>;
+  nodeQueues?: Record<string, QueueEntry[]>;
   randomSeed?: number;
-}
-
-interface RunningTaskSnapshot {
-  nodeId: string;
-  endTime: number;
 }
 
 function canFitTask(node: ClusterNode, task: Task): boolean {
@@ -31,7 +40,6 @@ function canFitTask(node: ClusterNode, task: Task): boolean {
 
 /**
  * Deterministic pseudo-random generator.
- * This avoids Math.random() so simulation results remain reproducible.
  */
 function nextRandom(state: SparrowState): number {
   let seed = state.randomSeed ?? 123456789;
@@ -44,7 +52,7 @@ function nextRandom(state: SparrowState): number {
 }
 
 /**
- * Samples two distinct workers using Sparrow's randomized probing concept.
+ * Selects two distinct worker nodes.
  */
 function sampleTwoWorkers(
   nodes: ClusterNode[],
@@ -64,38 +72,39 @@ function sampleTwoWorkers(
 }
 
 /**
- * Estimates the load of a worker.
- *
- * The estimate includes:
- * - current CPU utilization
- * - current RAM utilization
- * - number of currently running tasks
- *
- * This is a simulator approximation of worker queue information.
+ * Removes completed task entries from the head of a worker queue.
  */
-function estimateWorkerLoad(
-  node: ClusterNode,
-  runningTasks: RunningTaskSnapshot[],
+function removeCompletedQueueEntries(
+  queue: QueueEntry[],
   tick: number
-): number {
-  const cpuUsed = node.totalCpu - node.availableCpu;
-  const ramUsed = node.totalRam - node.availableRam;
+): void {
+  while (
+    queue.length > 0 &&
+    queue[0].kind === 'task' &&
+    queue[0].endTime <= tick
+  ) {
+    queue.shift();
+  }
+}
 
-  const cpuUtilization =
-    node.totalCpu > 0 ? cpuUsed / node.totalCpu : 1;
-
-  const ramUtilization =
-    node.totalRam > 0 ? ramUsed / node.totalRam : 1;
-
-  const runningCount = runningTasks.filter(
-    (task) => task.nodeId === node.id && task.endTime > tick
-  ).length;
-
-  return (
-    cpuUtilization * 0.45 +
-    ramUtilization * 0.45 +
-    runningCount * 0.1
-  );
+/**
+ * Removes a task's probe from all worker queues.
+ * This cancels the losing probe after a task is assigned.
+ */
+function removeTaskProbes(
+  taskId: string,
+  nodeQueues: Record<string, QueueEntry[]>
+): void {
+  for (const queue of Object.values(nodeQueues)) {
+    for (let i = queue.length - 1; i >= 0; i--) {
+      if (
+        queue[i].kind === 'probe' &&
+        queue[i].taskId === taskId
+      ) {
+        queue.splice(i, 1);
+      }
+    }
+  }
 }
 
 class SparrowScheduler implements SchedulerStrategy {
@@ -104,13 +113,13 @@ class SparrowScheduler implements SchedulerStrategy {
   name = 'Sparrow';
 
   description =
-    'Distributed scheduling using randomized two-worker probing and late binding.';
+    'Distributed scheduling using persistent worker queue probes and late binding.';
 
   schedule(
     tick: number,
     tasks: Task[],
     nodes: ClusterNode[],
-    _options?: Record<string, unknown>,
+    _options?: SchedulerOptions,
     state?: Record<string, unknown>
   ): ScheduleDecision {
     const dispatched: ScheduleDecision['dispatched'] = [];
@@ -123,116 +132,169 @@ class SparrowScheduler implements SchedulerStrategy {
     const sparrowState = state as SparrowState;
 
     sparrowState.probes ??= {};
+    sparrowState.nodeQueues ??= {};
     sparrowState.randomSeed ??= 123456789;
 
     const probes = sparrowState.probes;
+    const nodeQueues = sparrowState.nodeQueues;
 
-    const runningTasks =
-      (state['runningAllocations'] as RunningTaskSnapshot[] | undefined) ?? [];
+    // Ensure each node has a persistent FIFO queue.
+    for (const node of nodes) {
+      nodeQueues[node.id] ??= [];
+    }
 
-    const taskIds = new Set(tasks.map((task) => task.id));
+    // Remove completed tasks from queue heads.
+    for (const queue of Object.values(nodeQueues)) {
+      removeCompletedQueueEntries(queue, tick);
+    }
 
-    // Remove stale probes for tasks no longer waiting in the queue.
+    const pendingTaskIds = new Set(tasks.map((task) => task.id));
+
+    // Clean up stale probes for tasks no longer pending.
     for (const taskId of Object.keys(probes)) {
-      if (!taskIds.has(taskId)) {
+      if (!pendingTaskIds.has(taskId)) {
+        removeTaskProbes(taskId, nodeQueues);
         delete probes[taskId];
       }
     }
 
-    const availableTasks = [...tasks];
-
-    for (const task of availableTasks) {
-      const existingProbe = probes[task.id];
-
-      /*
-       * Phase 1: Late binding.
-       *
-       * A probe issued during an earlier tick is now evaluated using
-       * the current worker state, rather than the state when probed.
-       */
-      if (existingProbe && existingProbe.issuedAt < tick) {
-        const candidates = existingProbe.candidateNodeIds
-          .map((nodeId) => nodes.find((node) => node.id === nodeId))
-          .filter((node): node is ClusterNode => node !== undefined)
-          .filter((node) => canFitTask(node, task));
-
-        if (candidates.length > 0) {
-          candidates.sort(
-            (a, b) =>
-              estimateWorkerLoad(a, runningTasks, tick) -
-              estimateWorkerLoad(b, runningTasks, tick)
-          );
-
-          const selectedNode = candidates[0];
-
-          dispatched.push({
-            task,
-            nodeId: selectedNode.id,
-          });
-
-          logs.push({
-            tick,
-            eventType: 'SCHEDULED',
-            taskId: task.id,
-            nodeId: selectedNode.id,
-            message:
-              `Sparrow late-bound task ${task.id} to ` +
-              `${selectedNode.name} after probing two workers.`,
-          });
-
-          delete probes[task.id];
-
-          // Update a local resource snapshot to prevent overcommit
-          // when this strategy dispatches multiple tasks in one tick.
-          selectedNode.availableCpu -= task.cpuRequired;
-          selectedNode.availableRam -= task.ramRequired;
-
-          continue;
-        }
-
-        // Neither worker can currently fit the task.
-        // Remove the old probe and issue a fresh probe below.
-        delete probes[task.id];
+    /*
+     * PHASE 1: Enqueue each task's probes exactly once.
+     *
+     * A probe is appended to both selected worker queues.
+     * It remains there until it reaches a queue head or loses.
+     */
+    for (const task of tasks) {
+      if (probes[task.id]) {
+        continue;
       }
 
-      /*
-       * Phase 2: Randomized probing.
-       *
-       * The scheduler agent selects two workers and waits until
-       * the following simulation tick to evaluate their state.
-       */
-      if (!probes[task.id]) {
-        const sampledWorkers = sampleTwoWorkers(nodes, sparrowState);
+      const sampledWorkers = sampleTwoWorkers(nodes, sparrowState);
 
-        if (!sampledWorkers) {
-          logs.push({
-            tick,
-            eventType: 'GANG_BLOCKED',
-            taskId: task.id,
-            message:
-              `Sparrow requires at least two workers to probe task ${task.id}.`,
-          });
-
-          continue;
-        }
-
-        const [workerA, workerB] = sampledWorkers;
-
-        probes[task.id] = {
-          taskId: task.id,
-          candidateNodeIds: [workerA.id, workerB.id],
-          issuedAt: tick,
-        };
-
+      if (!sampledWorkers) {
         logs.push({
           tick,
-          eventType: 'SPARROW_PROBE',
+          eventType: 'GANG_BLOCKED',
           taskId: task.id,
           message:
-            `Sparrow agent probed ${workerA.name} and ${workerB.name} ` +
-            `for task ${task.id}. Late binding will occur next tick.`,
+            `Sparrow requires at least two workers to probe task ${task.id}.`,
         });
+
+        continue;
       }
+
+      const [workerA, workerB] = sampledWorkers;
+
+      const probe: SparrowProbe = {
+        taskId: task.id,
+        candidateNodeIds: [workerA.id, workerB.id],
+        issuedAt: tick,
+      };
+
+      probes[task.id] = probe;
+
+      nodeQueues[workerA.id].push({
+        kind: 'probe',
+        taskId: task.id,
+      });
+
+      nodeQueues[workerB.id].push({
+        kind: 'probe',
+        taskId: task.id,
+      });
+
+      logs.push({
+        tick,
+        eventType: 'SPARROW_PROBE',
+        taskId: task.id,
+        message:
+          `Sparrow enqueued probe(${task.id}) on ` +
+          `${workerA.name} and ${workerB.name}. ` +
+          `The probe will remain in both queues until it wins.`,
+      });
+    }
+
+    /*
+     * PHASE 2: Resolve queue-head probes.
+     *
+     * A task is assigned when its probe reaches the head of
+     * one worker queue and that worker can accommodate it.
+     */
+    const taskById = new Map(tasks.map((task) => [task.id, task]));
+
+    // Prevent a task from being dispatched more than once.
+    const dispatchedTaskIds = new Set<string>();
+
+    for (const node of nodes) {
+      const queue = nodeQueues[node.id];
+
+      removeCompletedQueueEntries(queue, tick);
+
+      if (queue.length === 0) {
+        continue;
+      }
+
+      const head = queue[0];
+
+      // A running task at the queue head blocks later probes.
+      if (head.kind === 'task') {
+        continue;
+      }
+
+      const task = taskById.get(head.taskId);
+
+      if (!task) {
+        continue;
+      }
+
+      if (dispatchedTaskIds.has(task.id)) {
+        continue;
+      }
+
+      // If resources are unavailable, keep the probe at the head.
+      if (!canFitTask(node, task)) {
+        continue;
+      }
+
+      /*
+       * The probe has reached the head of this worker's queue.
+       * This worker wins the race for the task.
+       */
+      dispatched.push({
+        task,
+        nodeId: node.id,
+      });
+
+      dispatchedTaskIds.add(task.id);
+
+      logs.push({
+        tick,
+        eventType: 'SCHEDULED',
+        taskId: task.id,
+        nodeId: node.id,
+        message:
+          `Probe(${task.id}) reached the head of ${node.name}'s queue. ` +
+          `Task ${task.id} is assigned to ${node.name}.`,
+      });
+
+      // Remove both the winning and losing probes.
+      removeTaskProbes(task.id, nodeQueues);
+      delete probes[task.id];
+
+      /*
+       * Insert the running task at the head of the winning queue.
+       * Its execution blocks subsequent probes until endTime.
+       */
+      queue.unshift({
+        kind: 'task',
+        taskId: task.id,
+        endTime: tick + task.duration,
+      });
+
+      // Update the node snapshot to prevent over-allocation
+      // during this scheduling call.
+      node.availableCpu -= task.cpuRequired;
+      node.availableRam -= task.ramRequired;
     }
 
     return {
