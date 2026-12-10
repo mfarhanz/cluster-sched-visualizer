@@ -9,14 +9,7 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { TOOLTIP_CONTENT, type TooltipId } from '../data/tooltips';
-
-interface ActiveTooltipState {
-    id: TooltipId;
-    x: number;
-    y: number;
-    placement: 'top' | 'bottom';
-    visible: boolean;
-}
+import type { ActiveTooltipState } from '../types/component';
 
 interface TooltipContextValue {
     showTooltip: (id: TooltipId, anchorEl: HTMLElement) => void;
