@@ -1,13 +1,18 @@
+export type ComputeType = 'cpu' | 'gpu';
+
+export type FitHeuristic = 'first-fit' | 'best-fit' | 'worst-fit';
+
 export interface Task {
   id: string;
   name: string;
   arrivalTime: number;
-  duration: number;   // execution time
+  duration: number; // execution time in ticks
   cpuRequired: number;
-  ramRequired: number;  // in GB
+  ramRequired: number; // in GB
   priority: number;
-  gangId?: string;    // optional; tasks sharing a gangId start together
-  preferredNodeId?: string; // optional, target node for data locality in case of Delay Scheduling
+  taskType?: ComputeType; // optional; defaults to 'cpu'
+  gangId?: string; // optional; tasks sharing a gangId start together
+  preferredNodeId?: string; // optional; target node for data locality
 }
 
 export interface TaskPlacement {
@@ -19,12 +24,12 @@ export interface ClusterNode {
   id: string;
   name: string;
   totalCpu: number;
-  totalRam: number;   // in GB
+  totalRam: number; // in GB
   availableCpu: number;
   availableRam: number;
+  nodeType?: ComputeType; // optional; defaults to 'cpu'
+  rackId?: string; // optional; assigns node to a rack when cluster has > 2 nodes
 }
-
-export type FitHeuristic = 'first-fit' | 'best-fit' | 'worst-fit';
 
 export type DecisionEventType =
   | 'ARRIVED'
@@ -106,6 +111,7 @@ export interface PresetScenario {
   category: 'educational' | 'golden-benchmark';
   description: string;
   recommendedStrategyId?: string;
+  hasRacks?: boolean; // Optional flag indicating preset uses rack organization (requires >= 3 racked nodes)
   nodes: ClusterNode[];
   tasks: Task[];
   /** for verifying simulation accuracy against ground truth */

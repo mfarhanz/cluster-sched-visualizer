@@ -1,9 +1,16 @@
 import type { ClusterNode, FitHeuristic, Task } from '../types/scheduler';
 
 /**
- * Checks if a node has enough free CPU and RAM for a given task.
+ * Checks hardware compatibility (GPU tasks require GPU nodes) and free CPU/RAM capacity.
  */
 export function canFit(node: ClusterNode, task: Task): boolean {
+  const taskType = task.taskType ?? 'cpu';
+  const nodeType = node.nodeType ?? 'cpu';
+
+  if (taskType === 'gpu' && nodeType !== 'gpu') {
+    return false;
+  }
+
   return (
     node.availableCpu >= task.cpuRequired &&
     node.availableRam >= task.ramRequired
@@ -22,7 +29,7 @@ function remainingSlackScore(node: ClusterNode, task: Task): number {
 
 /**
  * Selects an eligible node for a task based on the chosen fit heuristic.
- * Returns null if no node currently has enough resources.
+ * CPU tasks prefer standard CPU nodes first so GPU nodes remain available for GPU tasks.
  */
 export function selectNodeForTask(
   task: Task,
@@ -32,12 +39,20 @@ export function selectNodeForTask(
   const eligible = nodes.filter((node) => canFit(node, task));
   if (eligible.length === 0) return null;
 
+  const taskType = task.taskType ?? 'cpu';
+  const preferredPool =
+    taskType === 'cpu'
+      ? eligible.filter((n) => (n.nodeType ?? 'cpu') === 'cpu')
+      : eligible;
+
+  const candidates = preferredPool.length > 0 ? preferredPool : eligible;
+
   if (heuristic === 'first-fit') {
-    return eligible[0];
+    return candidates[0];
   }
 
   if (heuristic === 'best-fit') {
-    return eligible.reduce((best, current) =>
+    return candidates.reduce((best, current) =>
       remainingSlackScore(current, task) < remainingSlackScore(best, task)
         ? current
         : best
@@ -45,7 +60,7 @@ export function selectNodeForTask(
   }
 
   // worst-fit
-  return eligible.reduce((worst, current) =>
+  return candidates.reduce((worst, current) =>
     remainingSlackScore(current, task) > remainingSlackScore(worst, task)
       ? current
       : worst
