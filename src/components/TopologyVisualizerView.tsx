@@ -11,6 +11,7 @@ import { TopologyControlsBar } from './TopologyControlsBar';
 import {
     TopologyNodeCard,
     type ActiveNodeTask,
+    type NodeDensityMode,
 } from './TopologyNodeCard';
 import { TopologyRack } from './TopologyRack';
 
@@ -109,6 +110,7 @@ export function TopologyVisualizerView(props: SharedViewProps) {
     });
 
     const [hoveredHead, setHoveredHead] = useState(false);
+    const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
     const [hoveredClusterSwitch, setHoveredClusterSwitch] = useState(false);
     const [hoveredPendingTaskId, setHoveredPendingTaskId] = useState<string | null>(null);
     const [tickHistory, setTickHistory] = useState({
@@ -131,11 +133,14 @@ export function TopologyVisualizerView(props: SharedViewProps) {
     // Partition nodes into Racks (only when > 2 total nodes and >= 3 racked nodes) vs Standalone Nodes
     const { racks, standaloneNodes } = partitionClusterNodes(nodes);
 
+    const nodeDensity: NodeDensityMode = nodes.length > 28 ? 'micro' : nodes.length > 12 ? 'compact' : 'normal';
+
     const nodeMap = useMemo(() => {
         const map = new Map<string, ClusterNode>();
         for (const n of nodes) map.set(n.id, n);
         return map;
     }, [nodes]);
+
 
     // Derive simulation snapshot at currentTick
     const {
@@ -297,6 +302,80 @@ export function TopologyVisualizerView(props: SharedViewProps) {
             schedulerStatusNote: statusNote,
         };
     }, [result, tasks, nodes, nodeMap, currentTick, transitSourceTick, shouldAnimateTransit]);
+
+    // Spotlight derivation when hovering a node card
+    const hoveredNode = hoveredNodeId ? nodeMap.get(hoveredNodeId) : undefined;
+
+    const focusedRemoteTransfers = useMemo(() => {
+        if (!hoveredNodeId) return [];
+        return remoteTransfers.filter(
+            (t) => t.fromNodeId === hoveredNodeId || t.toNodeId === hoveredNodeId
+        );
+    }, [hoveredNodeId, remoteTransfers]);
+
+    const focusedNodeIds = useMemo(() => {
+        const set = new Set<string>();
+        if (!hoveredNodeId) return set;
+        set.add(hoveredNodeId);
+        for (const xfer of focusedRemoteTransfers) {
+            set.add(xfer.fromNodeId);
+            set.add(xfer.toNodeId);
+        }
+        return set;
+    }, [hoveredNodeId, focusedRemoteTransfers]);
+
+    const focusedRackIds = useMemo(() => {
+        const set = new Set<string>();
+        for (const nId of focusedNodeIds) {
+            const n = nodeMap.get(nId);
+            if (n?.rackId) set.add(n.rackId);
+        }
+        return set;
+    }, [focusedNodeIds, nodeMap]);
+
+    // Exact end-to-end SVG path for the hovered node (Head -> Cluster Switch -> [Rack Switch -> Spine] -> Node Port)
+    const hoveredNodeRoutePath = useMemo(() => {
+        if (!hoveredNode || !coords.headOut || !coords.clusterSwitchIn || !coords.clusterSwitchOut) {
+            return null;
+        }
+
+        const hOut = coords.headOut;
+        const csIn = coords.clusterSwitchIn;
+        const csOut = coords.clusterSwitchOut;
+
+        if (
+            hoveredNode.rackId &&
+            coords.rackTargets[hoveredNode.rackId] &&
+            coords.rackSwitchOut[hoveredNode.rackId] &&
+            coords.nodePorts[hoveredNode.id]
+        ) {
+            const rIn = coords.rackTargets[hoveredNode.rackId];
+            const rOut = coords.rackSwitchOut[hoveredNode.rackId];
+            const nPort = coords.nodePorts[hoveredNode.id];
+            const mid1Y = (csOut.y + rIn.y) / 2;
+
+            return [
+                `M ${hOut.x} ${hOut.y}`,
+                `L ${csIn.x} ${csIn.y}`,
+                `L ${csOut.x} ${csOut.y}`,
+                `C ${csOut.x} ${mid1Y}, ${rIn.x} ${mid1Y}, ${rIn.x} ${rIn.y}`,
+                `L ${rOut.x} ${rOut.y}`,
+                `L ${rOut.x} ${nPort.y}`,
+                `L ${nPort.x} ${nPort.y}`,
+            ].join(' ');
+        }
+
+        const targetPt = coords.nodePorts[hoveredNode.id] ?? coords.standaloneTargets[hoveredNode.id];
+        if (!targetPt) return null;
+        const midY = (csOut.y + targetPt.y) / 2;
+
+        return [
+            `M ${hOut.x} ${hOut.y}`,
+            `L ${csIn.x} ${csIn.y}`,
+            `L ${csOut.x} ${csOut.y}`,
+            `C ${csOut.x} ${midY}, ${targetPt.x} ${midY}, ${targetPt.x} ${targetPt.y}`,
+        ].join(' ');
+    }, [hoveredNode, coords]);
 
     // Measure port positions relative to the topology canvas for crisp SVG paths & transit animations
     const measureTopologyPorts = useCallback(() => {
@@ -482,6 +561,92 @@ export function TopologyVisualizerView(props: SharedViewProps) {
     // Proportional to App.tsx tick interval so transit always completes cleanly
     const transitDurationMs = Math.round(1800 / playbackSpeed);
 
+    const buildRemoteTransferPath = (
+        xfer: { fromNodeId: string; toNodeId: string },
+        parallelOffset = 6
+    ): string | null => {
+        const srcNode = nodeMap.get(xfer.fromNodeId);
+        const dstNode = nodeMap.get(xfer.toNodeId);
+        if (!srcNode || !dstNode) return null;
+
+        const srcPort =
+            coords.nodePorts[srcNode.id] ??
+            coords.standaloneTargets[srcNode.id] ??
+            coords.nodeCenters[srcNode.id];
+        const dstPort =
+            coords.nodePorts[dstNode.id] ??
+            coords.standaloneTargets[dstNode.id] ??
+            coords.nodeCenters[dstNode.id];
+
+        if (!srcPort || !dstPort) return null;
+
+        const ox = parallelOffset;
+        const oy = parallelOffset * 0.5;
+        const segments: string[] = [`M ${srcPort.x} ${srcPort.y - oy}`];
+
+        const srcRacked = Boolean(
+            srcNode.rackId &&
+            coords.rackTargets[srcNode.rackId] &&
+            coords.rackSwitchOut[srcNode.rackId]
+        );
+        const dstRacked = Boolean(
+            dstNode.rackId &&
+            coords.rackTargets[dstNode.rackId] &&
+            coords.rackSwitchOut[dstNode.rackId]
+        );
+
+        if (srcRacked && dstRacked && srcNode.rackId === dstNode.rackId) {
+            // Intra-rack hop: parallel lane beside the central rack spine
+            const rOut = coords.rackSwitchOut[srcNode.rackId!];
+            segments.push(
+                `L ${rOut.x + ox} ${srcPort.y - oy}`,
+                `L ${rOut.x + ox} ${rOut.y}`,
+                `L ${rOut.x + ox} ${dstPort.y - oy}`,
+                `L ${dstPort.x} ${dstPort.y - oy}`
+            );
+        } else if (coords.clusterSwitchOut) {
+            // Cross-rack or Standalone hop via Cluster Switch (offset lane so it never overlaps green route)
+            const csOut = coords.clusterSwitchOut;
+
+            if (srcRacked) {
+                const r1Out = coords.rackSwitchOut[srcNode.rackId!];
+                const r1In = coords.rackTargets[srcNode.rackId!];
+                const mid1Y = (r1In.y + csOut.y) / 2;
+                segments.push(
+                    `L ${r1Out.x + ox} ${srcPort.y - oy}`,
+                    `L ${r1Out.x + ox} ${r1In.y}`,
+                    `C ${r1In.x + ox} ${mid1Y}, ${csOut.x + ox} ${mid1Y}, ${csOut.x + ox} ${csOut.y}`
+                );
+            } else {
+                const mid1Y = (srcPort.y + csOut.y) / 2;
+                segments.push(
+                    `C ${srcPort.x + ox} ${mid1Y}, ${csOut.x + ox} ${mid1Y}, ${csOut.x + ox} ${csOut.y}`
+                );
+            }
+
+            if (dstRacked) {
+                const r2In = coords.rackTargets[dstNode.rackId!];
+                const r2Out = coords.rackSwitchOut[dstNode.rackId!];
+                const mid2Y = (csOut.y + r2In.y) / 2;
+                segments.push(
+                    `C ${csOut.x + ox} ${mid2Y}, ${r2In.x + ox} ${mid2Y}, ${r2In.x + ox} ${r2In.y}`,
+                    `L ${r2Out.x + ox} ${r2Out.y}`,
+                    `L ${r2Out.x + ox} ${dstPort.y - oy}`,
+                    `L ${dstPort.x} ${dstPort.y - oy}`
+                );
+            } else {
+                const mid2Y = (csOut.y + dstPort.y) / 2;
+                segments.push(
+                    `C ${csOut.x + ox} ${mid2Y}, ${dstPort.x + ox} ${mid2Y}, ${dstPort.x + ox} ${dstPort.y}`
+                );
+            }
+        } else {
+            segments.push(`L ${dstPort.x} ${dstPort.y - oy}`);
+        }
+
+        return segments.join(' ');
+    };
+
     return (
         <div className="space-y-4">
             {/* GPU-Composited Keyframes for Multi-Hop Switch Shrink/Fade/Regrow Along Exact Wire Paths */}
@@ -584,7 +749,9 @@ export function TopologyVisualizerView(props: SharedViewProps) {
                             y2={coords.clusterSwitchIn.y}
                             stroke={hasClusterSwitchTraffic ? '#38bdf8' : '#334155'}
                             strokeWidth={hasClusterSwitchTraffic ? 2.5 : 1.75}
-                            strokeOpacity={hasClusterSwitchTraffic ? 0.9 : 0.7}
+                            strokeOpacity={
+                                hoveredNodeId ? 0.15 : hasClusterSwitchTraffic ? 0.9 : 0.7
+                            }
                         />
                     )}
 
@@ -603,6 +770,7 @@ export function TopologyVisualizerView(props: SharedViewProps) {
                                         (s?.rackId === r.rackId || d?.rackId === r.rackId)
                                     );
                                 });
+                            const isFocused = focusedRackIds.has(r.rackId);
 
                             return (
                                 <path
@@ -611,8 +779,16 @@ export function TopologyVisualizerView(props: SharedViewProps) {
                                     fill="none"
                                     stroke={isActive ? '#38bdf8' : '#334155'}
                                     strokeWidth={isActive ? 2.5 : 1.6}
-                                    strokeOpacity={isActive ? 0.92 : 0.65}
-                                    className="transition-colors duration-300"
+                                    strokeOpacity={
+                                        hoveredNodeId
+                                            ? isFocused
+                                                ? 0.25
+                                                : 0.1
+                                            : isActive
+                                                ? 0.92
+                                                : 0.65
+                                    }
+                                    className="transition-all duration-200"
                                 />
                             );
                         })}
@@ -627,6 +803,7 @@ export function TopologyVisualizerView(props: SharedViewProps) {
                                 remoteTransfers.some(
                                     (t) => t.fromNodeId === n.id || t.toNodeId === n.id
                                 );
+                            const isFocused = focusedNodeIds.has(n.id);
 
                             return (
                                 <path
@@ -635,32 +812,91 @@ export function TopologyVisualizerView(props: SharedViewProps) {
                                     fill="none"
                                     stroke={isActive ? '#38bdf8' : '#334155'}
                                     strokeWidth={isActive ? 2.5 : 1.6}
-                                    strokeOpacity={isActive ? 0.92 : 0.65}
-                                    className="transition-colors duration-300"
+                                    strokeOpacity={
+                                        hoveredNodeId
+                                            ? isFocused
+                                                ? 0.25
+                                                : 0.1
+                                            : isActive
+                                                ? 0.92
+                                                : 0.65
+                                    }
+                                    className="transition-all duration-200"
                                 />
                             );
                         })}
 
-                    {/* Remote Data-Fetch Pulses (when task runs away from preferredNodeId) */}
+                    {/* Remote Data-Fetch Pulses Routed Through Physical Switch Hops (Background Layer) */}
                     {remoteTransfers.map((xfer) => {
-                        const p1 = coords.nodeCenters[xfer.fromNodeId];
-                        const p2 = coords.nodeCenters[xfer.toNodeId];
-                        if (!p1 || !p2) return null;
-                        const archY = Math.min(p1.y, p2.y) - (xfer.crossRack ? 52 : 24);
-                        const midX = (p1.x + p2.x) / 2;
+                        const isFocusedTransfer =
+                            Boolean(hoveredNodeId) &&
+                            (xfer.fromNodeId === hoveredNodeId ||
+                                xfer.toNodeId === hoveredNodeId);
+                        // Focused transfers render at full brightness in the z-20 overlay below
+                        if (isFocusedTransfer) return null;
+
+                        const d = buildRemoteTransferPath(xfer, 6);
+                        if (!d) return null;
+
                         return (
                             <path
                                 key={xfer.id}
-                                d={`M ${p1.x} ${p1.y} Q ${midX} ${archY} ${p2.x} ${p2.y}`}
+                                d={d}
                                 fill="none"
                                 stroke="#fbbf24"
                                 strokeWidth={2}
                                 strokeDasharray="5 5"
-                                strokeOpacity={0.75}
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                strokeOpacity={hoveredNodeId ? 0.1 : 0.85}
+                                className="transition-opacity duration-200"
                             />
                         );
                     })}
                 </svg>
+
+                {/* Illuminated End-to-End Route & Focused Remote Fetch Overlay when Hovering a Node */}
+                {(hoveredNodeRoutePath || focusedRemoteTransfers.length > 0) && (
+                    <svg
+                        className="pointer-events-none absolute inset-0 w-full h-full overflow-visible z-20"
+                        aria-hidden="true"
+                    >
+                        {hoveredNodeRoutePath && (
+                            <path
+                                d={hoveredNodeRoutePath}
+                                fill="none"
+                                stroke="#10b981"
+                                strokeWidth={3}
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                style={{
+                                    filter: 'drop-shadow(0 0 6px rgba(16, 185, 129, 0.75))',
+                                }}
+                            />
+                        )}
+
+                        {focusedRemoteTransfers.map((xfer) => {
+                            const d = buildRemoteTransferPath(xfer, 6);
+                            if (!d) return null;
+                            return (
+                                <path
+                                    key={`focused-${xfer.id}`}
+                                    d={d}
+                                    fill="none"
+                                    stroke="#fbbf24"
+                                    strokeWidth={2.5}
+                                    strokeDasharray="5 5"
+                                    strokeLinecap="round"
+                                    strokeLinejoin="round"
+                                    strokeOpacity={0.98}
+                                    style={{
+                                        filter: 'drop-shadow(0 0 6px rgba(251, 191, 36, 0.8))',
+                                    }}
+                                />
+                            );
+                        })}
+                    </svg>
+                )}
 
                 {/* GPU-Composited Animated Transit Tokens Riding Exact Wire & Spine Paths */}
                 <div
@@ -679,16 +915,14 @@ export function TopologyVisualizerView(props: SharedViewProps) {
                                 style={{
                                     offsetPath: `path("${tok.pathData}")`,
                                     offsetRotate: '0deg',
-                                    animation: `${keyframeName} ${transitDurationMs}ms linear ${
-                                        isReversing ? 'reverse' : 'normal'
-                                    } forwards`,
+                                    animation: `${keyframeName} ${transitDurationMs}ms linear ${isReversing ? 'reverse' : 'normal'
+                                        } forwards`,
                                     willChange: 'offset-distance, transform, opacity',
                                 }}
-                                className={`absolute top-0 left-0 px-2 py-0.5 text-[10px] font-mono font-bold shadow-lg border ${
-                                    isGpuTask
-                                        ? 'rounded bg-violet-500 text-white border-violet-200'
-                                        : 'rounded-full bg-sky-500 text-slate-950 border-sky-200'
-                                }`}
+                                className={`absolute top-0 left-0 px-2 py-0.5 text-[10px] font-mono font-bold shadow-lg border ${isGpuTask
+                                    ? 'rounded bg-violet-500 text-white border-violet-200'
+                                    : 'rounded-full bg-sky-500 text-slate-950 border-sky-200'
+                                    }`}
                             >
                                 {tok.task.id}
                             </div>
@@ -697,7 +931,7 @@ export function TopologyVisualizerView(props: SharedViewProps) {
                 </div>
 
                 {/* TIER 1: Control Plane (Head Node) + Pending Queue Stack */}
-                <div className="relative z-20 flex flex-col lg:flex-row items-center justify-center gap-5 mb-9">
+                <div className="relative z-10 flex flex-col lg:flex-row items-center justify-center gap-5 mb-9">
                     {/* Head / Master Node */}
                     <div
                         onMouseEnter={() => setHoveredHead(true)}
@@ -803,8 +1037,8 @@ export function TopologyVisualizerView(props: SharedViewProps) {
                                             key={t.id}
                                             onMouseEnter={() => setHoveredPendingTaskId(t.id)}
                                             onMouseLeave={() => setHoveredPendingTaskId(null)}
-                                            className={`relative inline-flex items-center gap-1.5 px-2.5 py-1 border text-[11px] font-mono cursor-default transition-transform duration-150 hover:scale-105 ${isGpu ? 'rounded-md' : 'rounded-full'
-                                                } ${getPriorityStyle(t.priority)}`}
+                                            className={`relative inline-flex items-center gap-1.5 px-2.5 py-1 border text-[11px] font-mono cursor-default transition-transform duration-150 hover:scale-105 ${isHovered ? 'z-50' : 'z-10'
+                                                } ${isGpu ? 'rounded-md' : 'rounded-full'} ${getPriorityStyle(t.priority)}`}
                                         >
                                             <span className="font-bold">{t.id}</span>
                                             <span className="text-[10px] opacity-85">
@@ -841,16 +1075,16 @@ export function TopologyVisualizerView(props: SharedViewProps) {
 
                                             {/* Task Hover Card */}
                                             {isHovered && (
-                                                <div className="pointer-events-none absolute left-1/2 -translate-x-1/2 bottom-[calc(100%+8px)] w-52 rounded-lg bg-slate-900/98 border border-slate-600 p-2.5 text-left shadow-xl z-50 font-sans">
+                                                <div className="z-50 pointer-events-none absolute left-1/2 -translate-x-1/2 bottom-[calc(100%+8px)] w-52 rounded-lg bg-slate-900/98 border border-slate-600 p-2.5 text-left shadow-xl font-sans">
                                                     <div className="text-xs font-bold text-white">
                                                         {t.id}: {t.name}
                                                     </div>
                                                     <div className="text-[11px] text-slate-300 mt-1 space-y-0.5 font-mono">
                                                         <div>
-                                                            Req: {t.cpuRequired}C / {t.ramRequired}GB ({isGpu ? 'GPU' : 'CPU'})
+                                                            Reqs: {t.cpuRequired}C / {t.ramRequired}GB ({isGpu ? 'GPU' : 'CPU'})
                                                         </div>
                                                         <div>
-                                                            Arrival: t={t.arrivalTime} | Dur: {t.duration}t | Prio: {t.priority}
+                                                            Arrival: t={t.arrivalTime} | Duration: {t.duration}t | Priority: {t.priority}
                                                         </div>
                                                         {t.gangId && (
                                                             <div className="text-purple-300">Gang: {t.gangId}</div>
@@ -933,7 +1167,7 @@ export function TopologyVisualizerView(props: SharedViewProps) {
                 </div>
 
                 {/* TIER 3: Racks & Standalone Worker Nodes */}
-                <div className="relative z-10 space-y-6">
+                <div className="relative space-y-6">
                     {racks.length > 0 && (
                         <div
                             className={`grid gap-5 ${racks.length === 1
@@ -949,17 +1183,27 @@ export function TopologyVisualizerView(props: SharedViewProps) {
                                     ref={(el) => {
                                         rackElRefs.current[rack.rackId] = el;
                                     }}
+                                    className={
+                                        focusedRackIds.has(rack.rackId)
+                                            ? 'relative z-30'
+                                            : 'relative z-10'
+                                    }
                                 >
                                     <TopologyRack
                                         rackId={rack.rackId}
                                         rackIndex={idx}
                                         nodes={rack.nodes}
                                         activeTasksByNode={activeTasksByNode}
-                                        currentTick={currentTick}
+                                        density={nodeDensity}
                                         receivingNodeIds={receivingNodeIds}
                                         localitySourceNodeIds={localitySourceNodeIds}
                                         activeGangNodeIds={activeGangNodeIds}
                                         hasIntraRackTraffic={intraRackTrafficRacks.has(rack.rackId)}
+                                        hoveredNodeId={hoveredNodeId}
+                                        focusedNodeIds={focusedNodeIds}
+                                        isFocused={Boolean(hoveredNodeId) && focusedRackIds.has(rack.rackId)}
+                                        isDimmed={Boolean(hoveredNodeId) && !focusedRackIds.has(rack.rackId)}
+                                        onNodeHoverChange={setHoveredNodeId}
                                     />
                                 </div>
                             ))}
@@ -967,29 +1211,35 @@ export function TopologyVisualizerView(props: SharedViewProps) {
                     )}
 
                     {standaloneNodes.length > 0 && (
-                        <div
-                            className={`grid gap-4 ${standaloneNodes.length === 1
-                                ? 'grid-cols-1 max-w-xs mx-auto'
-                                : standaloneNodes.length === 2
-                                    ? 'grid-cols-1 sm:grid-cols-2 max-w-2xl mx-auto'
-                                    : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-4'
-                                }`}
-                        >
+                        <div className="flex flex-wrap items-start justify-center gap-4 sm:gap-5 pt-1">
                             {standaloneNodes.map((node) => (
                                 <div
                                     key={node.id}
                                     ref={(el) => {
                                         standaloneElRefs.current[node.id] = el;
                                     }}
+                                    className={`${focusedNodeIds.has(node.id)
+                                        ? 'relative z-30'
+                                        : 'relative z-10'
+                                        } ${nodeDensity === 'micro'
+                                            ? 'w-[108px]'
+                                            : nodeDensity === 'compact'
+                                                ? 'w-[160px]'
+                                                : 'w-[205px]'
+                                        }`}
                                 >
                                     <TopologyNodeCard
                                         node={node}
                                         activeTasks={activeTasksByNode.get(node.id) ?? []}
-                                        currentTick={currentTick}
                                         portSide="top"
+                                        density={nodeDensity}
                                         isReceivingTask={receivingNodeIds.has(node.id)}
                                         isLocalitySource={localitySourceNodeIds.has(node.id)}
                                         isGangActive={activeGangNodeIds.has(node.id)}
+                                        isDimmed={Boolean(hoveredNodeId) && !focusedNodeIds.has(node.id)}
+                                        onHoverChange={(isHov) =>
+                                            setHoveredNodeId(isHov ? node.id : null)
+                                        }
                                     />
                                 </div>
                             ))}
@@ -998,10 +1248,10 @@ export function TopologyVisualizerView(props: SharedViewProps) {
                 </div>
             </div>
 
-            {/* Compact Legend & Live Glanceable Strip */}
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900/80 px-4 py-2.5 text-xs">
+            {/* Compact Legend & Live Glanceable Strip (Pinned to Bottom of Viewport) */}
+            <div className="sticky bottom-3 z-30 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-700/70 bg-slate-900/55 backdrop-blur-md px-4 py-2 text-xs shadow-[0_-4px_24px_rgba(2,6,23,0.65)]">
                 {/* Symbolic Trinket Legend */}
-                <div className="flex flex-wrap items-center gap-3.5 text-slate-300">
+                <div className="flex flex-wrap items-center gap-3.5 text-slate-200">
                     <span className="inline-flex items-center gap-1.5">
                         <span className="w-2 h-2 rotate-45 bg-violet-400 inline-block" />
                         GPU Task
@@ -1021,7 +1271,7 @@ export function TopologyVisualizerView(props: SharedViewProps) {
                 </div>
 
                 {/* Live Telemetry Counters */}
-                <div className="flex flex-wrap items-center gap-4 font-mono text-slate-200">
+                <div className="flex flex-wrap items-center gap-4 font-mono text-slate-100">
                     <span>
                         CPU Load: <strong className="text-sky-300">{liveCpuPct}%</strong>
                     </span>
