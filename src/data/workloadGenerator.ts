@@ -71,25 +71,29 @@ export function generateCluster(
     randomizeNodes?: boolean;
   }
 ): ClusterNode[] {
-  const count = Math.max(1, Math.min(12, nodeCount));
+  const count = Math.max(1, Math.min(50, nodeCount));
   const nodes: ClusterNode[] = [];
 
   // Racks are only valid when total nodes > 2, and racked nodes must total at least 3
   const requestedRacks = options?.rackCount ?? (count >= 3 ? Math.min(2, Math.floor(count / 3)) : 0);
   const validRackCount =
     count > 2 && requestedRacks > 0
-      ? Math.max(1, Math.min(3, Math.min(requestedRacks, Math.floor(count / 2))))
+      ? Math.max(1, Math.min(8, Math.min(requestedRacks, Math.floor(count / 2))))
       : 0;
 
-  // Decide how many nodes sit inside racks (at least 3 if racks are active; remaining nodes stay standalone)
+  // Decide how many nodes sit inside racks (at least 3 if racks are active; leave some standalone nodes on larger clusters)
   let rackedNodeTotal = 0;
   if (validRackCount > 0) {
     const minRacked = Math.max(3, validRackCount * 2);
-    // Keep up to 1-2 standalone nodes on larger clusters if count allows, or put all in racks
-    rackedNodeTotal =
-      count >= minRacked + 1 && count % 3 === 1
-        ? count - 1
-        : Math.min(count, Math.max(minRacked, count));
+    if (count >= minRacked + 4) {
+      // Reserve ~15-20% (2 to 6 nodes) as standalone nodes so mixed topologies appear naturally
+      const standaloneReserve = Math.min(6, Math.max(2, Math.floor(count * 0.15)));
+      rackedNodeTotal = count - standaloneReserve;
+    } else if (count >= minRacked + 1 && count % 3 === 1) {
+      rackedNodeTotal = count - 1;
+    } else {
+      rackedNodeTotal = Math.min(count, Math.max(minRacked, count));
+    }
   }
 
   const gpuRatio = options?.gpuRatio ?? 0.3;
@@ -252,24 +256,27 @@ export function generateWorkload(
 }
 
 /**
- * Generates a complete randomized cluster + workload pair within safe bounds.
+ * Generates a complete randomized cluster + workload pair across the full supported ranges.
  */
 export function generateRandomizedScenario(): {
   nodes: ClusterNode[];
   tasks: Task[];
   config: GeneratorConfig;
 } {
-  const nodeCount = randInt(3, 9);
-  const rackCount = nodeCount >= 6 ? randInt(1, 2) : nodeCount >= 3 ? 1 : 0;
+  const nodeCount = randInt(2, 50);
+  const maxRacks = nodeCount > 2 ? Math.min(8, Math.floor(nodeCount / 2)) : 0;
+  const rackCount = maxRacks > 0 ? randInt(0, maxRacks) : 0;
+  const heterogeneousNodes = Math.random() < 0.85;
+
   const config: GeneratorConfig = {
     nodeCount,
-    heterogeneousNodes: true,
-    taskCount: randInt(7, 14),
-    arrivalPattern: Math.random() < 0.65 ? 'bursty' : 'uniform',
-    gangRatio: Number((randInt(1, 4) * 0.1).toFixed(2)),
-    localityRatio: Number((randInt(2, 7) * 0.1).toFixed(2)),
+    heterogeneousNodes,
+    taskCount: randInt(4, 60),
+    arrivalPattern: Math.random() < 0.6 ? 'bursty' : 'uniform',
+    gangRatio: Number((randInt(0, 6) * 0.1).toFixed(2)),
+    localityRatio: Number((randInt(0, 10) * 0.1).toFixed(2)),
     rackCount,
-    gpuRatio: 0.3,
+    gpuRatio: heterogeneousNodes ? Number((randInt(1, 6) * 0.1).toFixed(2)) : 0,
     randomizeNodes: true,
   };
 
